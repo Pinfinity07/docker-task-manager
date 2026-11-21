@@ -101,6 +101,74 @@ describe("Tasks API", () => {
     expect(response.body.completed).toBe(1);
   });
 
+  test("PATCH /api/tasks/:id should only change the fields that are sent", async () => {
+    const createResponse = await request(app).post("/api/tasks").send({
+      title: "Original task",
+      description: "Original description",
+    });
+
+    const taskId = createResponse.body.id;
+
+    const response = await request(app).patch(`/api/tasks/${taskId}`).send({
+      completed: true,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.title).toBe("Original task");
+    expect(response.body.description).toBe("Original description");
+    expect(response.body.completed).toBe(1);
+  });
+
+  test("PATCH /api/tasks/:id should complete a task that has no description", async () => {
+    const createResponse = await request(app).post("/api/tasks").send({
+      title: "Task without description",
+    });
+
+    const taskId = createResponse.body.id;
+
+    const response = await request(app).patch(`/api/tasks/${taskId}`).send({
+      completed: true,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.description).toBeNull();
+    expect(response.body.completed).toBe(1);
+  });
+
+  test("PATCH /api/tasks/:id should clear the description when null is sent", async () => {
+    const createResponse = await request(app).post("/api/tasks").send({
+      title: "Original task",
+      description: "Original description",
+    });
+
+    const taskId = createResponse.body.id;
+
+    const response = await request(app).patch(`/api/tasks/${taskId}`).send({
+      description: null,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.title).toBe("Original task");
+    expect(response.body.description).toBeNull();
+  });
+
+  test("PATCH /api/tasks/:id should reject an empty update", async () => {
+    const createResponse = await request(app).post("/api/tasks").send({
+      title: "Original task",
+    });
+
+    const taskId = createResponse.body.id;
+
+    const response = await request(app)
+      .patch(`/api/tasks/${taskId}`)
+      .send({});
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toEqual({
+      error: "At least one field must be provided",
+    });
+  });
+
   test("PATCH /api/tasks/:id should return 404 for a nonexistent task", async () => {
     const response = await request(app).patch("/api/tasks/999999").send({
       title: "Updated task",

@@ -20,13 +20,21 @@ const createTaskSchema = z.object({
   description: taskDescription,
 });
 
-const updateTaskSchema = z.object({
-  title: taskTitle,
-  description: taskDescription,
-  completed: z.boolean({
-    error: "Completed must be a boolean",
-  }),
-});
+// PATCH is a partial update: every field is optional, but at least one
+// must be sent. Description may be null to clear it.
+const updateTaskSchema = z
+  .object({
+    title: taskTitle.optional(),
+    description: taskDescription.nullable(),
+    completed: z
+      .boolean({
+        error: "Completed must be a boolean",
+      })
+      .optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    error: "At least one field must be provided",
+  });
 
 const taskIdSchema = z.coerce.number().int().positive();
 
