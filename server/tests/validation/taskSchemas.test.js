@@ -78,10 +78,41 @@ describe("Task validation schemas", () => {
       expect(result.success).toBe(false);
     });
 
-    test("should reject an update without a title", () => {
+    test("should accept a partial update with only completed", () => {
       const result = updateTaskSchema.safeParse({
-        description: "Updated description",
         completed: true,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual({ completed: true });
+    });
+
+    test("should accept a null description", () => {
+      const result = updateTaskSchema.safeParse({
+        description: null,
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    test("should reject an empty update", () => {
+      const result = updateTaskSchema.safeParse({});
+
+      expect(result.success).toBe(false);
+      expect(result.error.issues[0].message).toBe(
+        "At least one field must be provided",
+      );
+    });
+
+    test("should strip unknown fields and reject if nothing is left", () => {
+      const result = updateTaskSchema.safeParse({ id: 5 });
+
+      expect(result.success).toBe(false);
+    });
+
+    test("should reject an empty title when one is sent", () => {
+      const result = updateTaskSchema.safeParse({
+        title: "",
       });
 
       expect(result.success).toBe(false);

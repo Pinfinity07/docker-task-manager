@@ -12,7 +12,7 @@ const {
 const validate = require("./validation/validate");
 
 const app = express();
-const PORT = 5003;
+const PORT = process.env.PORT || 5003;
 
 app.use(helmet());
 app.use(cors());
@@ -35,7 +35,7 @@ app.get("/api/tasks", async (req, res) => {
 
 app.post("/api/tasks", async (req, res) => {
   try {
-    const validation = validate(createTaskSchema, req.body);
+    const validation = validate(createTaskSchema, req.body ?? {});
 
     if (!validation.success) {
       return res.status(400).json({
@@ -63,14 +63,6 @@ app.post("/api/tasks", async (req, res) => {
 
 app.patch("/api/tasks/:id", async (req, res) => {
   try {
-    const validation = validate(updateTaskSchema, req.body);
-
-    if (!validation.success) {
-      return res.status(400).json({
-        error: validation.error,
-      });
-    }
-
     const idValidation = validate(taskIdSchema, req.params.id);
 
     if (!idValidation.success) {
@@ -79,15 +71,28 @@ app.patch("/api/tasks/:id", async (req, res) => {
       });
     }
 
-    const { title, description, completed } = validation.data;
+    const validation = validate(updateTaskSchema, req.body ?? {});
+
+    if (!validation.success) {
+      return res.status(400).json({
+        error: validation.error,
+      });
+    }
+
     const id = idValidation.data;
 
-    const [result] = await pool.query(
-      `UPDATE tasks
-       SET title = ?, description = ?, completed = ?
-       WHERE id = ?`,
-      [title, description, completed, id],
-    );
+    // Only the fields that were sent are updated. Keys come from the Zod
+    // schema (unknown keys are stripped), and mysql2 escapes the SET object.
+    const changes = { ...validation.data };
+
+    if ("description" in changes) {
+      changes.description = changes.description || null;
+    }
+
+    const [result] = await pool.query("UPDATE tasks SET ? WHERE id = ?", [
+      changes,
+      id,
+    ]);
 
     if (result.affectedRows === 0) {
       return res.status(404).json({ error: "Task not found" });

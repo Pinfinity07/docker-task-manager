@@ -158,7 +158,13 @@ Express
 MySQL
 ```
 
-The development configuration exposes the services needed for local development.
+The development configuration exposes the services needed for local development:
+
+- App (Nginx serving the React build, proxying `/api`): http://localhost:5173
+- API: http://localhost:5003
+- MySQL: `localhost:3307`
+
+Like production, a one-shot `migrate` container applies pending migrations before the API server starts, so `docker compose up` works on a fresh volume.
 
 ### Production
 

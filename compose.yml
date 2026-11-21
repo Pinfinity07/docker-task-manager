@@ -24,6 +24,19 @@ services:
       timeout: 5s
       retries: 10
 
+  migrate:
+    build: ./server
+    environment:
+      DB_HOST: mysql
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      DB_PORT: 3306
+    command: npm run migrate
+    depends_on:
+      mysql:
+        condition: service_healthy
+
   server:
     build: ./server
     environment:
@@ -35,13 +48,13 @@ services:
     ports:
       - "5003:5003"
     depends_on:
-      mysql:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   client:
     build: ./client
     ports:
-      - "5173:5173"
+      - "5173:80"
     depends_on:
       - server
 
