@@ -11,11 +11,14 @@ The project is also being used as a practical learning project for containerizat
 - Express
 - MySQL 8.4
 - Knex
+- Zod
 - Docker
 - Docker Compose
+- Nginx
 - Jest
 - Supertest
 - GitHub Actions
+- AWS (EC2, SSM, IAM OIDC)
 
 ## Overview
 
@@ -28,13 +31,14 @@ Current functionality:
 - Update tasks
 - Mark tasks as completed
 - Delete tasks
+- Clear error messages in the UI when a request fails or the API is unreachable
 
 The application follows a traditional client-server architecture:
 
 ```text
-React
+React (served by Nginx)
   |
-  | HTTP / REST API
+  | HTTP / REST API  (/api is proxied by Nginx)
   v
 Node.js + Express
   |
@@ -45,17 +49,49 @@ MySQL
 
 The application itself is intentionally simple so that the focus can remain on the engineering and infrastructure surrounding it.
 
+## Quick Start
+
+Requires Docker with Docker Compose.
+
+```bash
+cp .env.sample .env   # then set DB_PASSWORD
+docker compose up -d --build
+```
+
+Open http://localhost:5173. Database migrations run automatically on startup.
+
+Stop the stack with `docker compose down` (add `-v` to also delete the database volume).
+
 ## API
 
-| Method | Endpoint         | Description         |
-|--------|------------------|----------------------|
-| GET    | `/api/tasks`     | Get all tasks        |
-| POST   | `/api/tasks`     | Create a task         |
-| PATCH  | `/api/tasks/:id` | Update a task         |
-| DELETE | `/api/tasks/:id` | Delete a task         |
-| GET    | `/api/health`    | API health check      |
+| Method | Endpoint         | Description                                  |
+|--------|------------------|----------------------------------------------|
+| GET    | `/api/tasks`     | Get all tasks                                |
+| POST   | `/api/tasks`     | Create a task (`title`, optional `description`) |
+| PATCH  | `/api/tasks/:id` | Partially update a task                      |
+| DELETE | `/api/tasks/:id` | Delete a task                                |
+| GET    | `/api/health`    | API health check                             |
 
-The backend uses parameterized SQL queries when interacting with MySQL.
+`PATCH` only changes the fields that are sent (`title`, `description`, `completed`); at least one is required. Sending `"description": null` clears the description.
+
+### Validation and errors
+
+Request bodies and task IDs are validated with Zod before any database access:
+
+- `title`: required on create, 1–255 characters
+- `description`: optional, up to 5000 characters
+- `completed`: must be a boolean
+- `id`: must be a positive integer
+
+Invalid input returns `400` with a single readable message, for example `{ "error": "Title is required" }`. Unknown tasks return `404`. Unexpected failures return `500` with a generic message; stack traces and database errors are logged on the server, never sent to the client.
+
+### Security
+
+- Parameterized SQL queries for all database access
+- HTTP security headers via `helmet`
+- No CORS: the browser only talks to Nginx, which serves the app and proxies `/api` from the same origin
+- The API container runs as the non-root `node` user
+- `.env` files are excluded from Git and from Docker images
 
 ## Database
 
@@ -72,29 +108,39 @@ The backend is tested using Jest and Supertest.
 The current test suite covers:
 
 - API health check
-- Fetching tasks
-- Creating tasks
-- Validation for invalid task creation
-- Updating tasks
-- Handling updates for nonexistent tasks
-- Deleting tasks
-- Handling deletion of nonexistent tasks
+- Fetching, creating, updating, and deleting tasks
+- Partial updates (only sent fields change, clearing a description, empty updates rejected)
+- Input validation for titles, descriptions, `completed`, and task IDs
+- `404` handling for nonexistent tasks
+- Generic error responses when the database fails
+- Unit tests for the Zod validation schemas
 
 The integration tests run against a real MySQL database rather than mocked database calls.
 
 Before each test, the task table is cleared to keep tests isolated from one another.
 
+### Running tests locally
+
+Tests read their connection from `server/.env.test` (same keys as `.env.sample`, with `DB_NAME=task_manager_test` and `DB_PORT=3307` to reuse the development MySQL container). With the dev stack running:
+
+```bash
+docker compose exec mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS task_manager_test"'
+cd server
+npm run migrate:test
+npm test
+```
+
 ## Docker
 
-The application is fully containerized for development and production-style local deployment.
+The application is fully containerized for development and production-style deployment.
 
-The development stack consists of:
+The stack consists of:
 
 ```text
-React Container
+Nginx Container (React build)
        |
        v
-Express Container
+Express Container  <-- one-shot Migrate Container (runs first)
        |
        v
 MySQL Container
@@ -112,6 +158,7 @@ Docker is used to provide:
 - Environment variables
 - Docker volumes
 - Docker Compose
+- Health checks and startup ordering
 - Production containerization
 - Multi-stage builds
 
@@ -124,7 +171,7 @@ The first stage:
 - Installs Node.js dependencies
 - Builds the React application with Vite
 
-The final stage uses Nginx to serve the generated static files.
+The final stage uses Nginx to serve the generated static files and proxy `/api/` requests to the Express container. Unknown paths fall back to `index.html`, and the proxy gives up after 5 seconds if the API is down so the UI can show an error quickly.
 
 This keeps the production frontend image separate from the Node/Vite development environment.
 
@@ -132,7 +179,11 @@ This keeps the production frontend image separate from the Node/Vite development
 
 The backend uses a production-oriented Node.js image.
 
-Development dependencies are omitted from the production installation.
+Development dependencies are omitted from the production installation, and the server runs as a non-root user.
+
+The API listens on `PORT` (default `5003`).
+
+The image includes a health check against `/api/health`, and the Nginx container only starts once the API reports healthy, so the first request after startup doesn't hit a `502`.
 
 Database migrations are not executed automatically when the API server starts.
 
@@ -140,33 +191,27 @@ Database migrations are not executed automatically when the API server starts.
 
 MySQL runs in its own container and stores database files in a persistent Docker volume.
 
+A `mysqladmin ping` health check makes dependent services wait until MySQL is ready.
+
 The production-style Compose configuration does not expose MySQL directly to the host.
 
 ## Docker Compose
 
 The project uses separate Compose configurations for development and production-style deployment.
 
-### Development
+Both use the same startup order: MySQL becomes healthy, the `migrate` container applies pending migrations and exits, the API starts and becomes healthy, then Nginx starts.
 
-```text
-React
-  |
-  v
-Express
-  |
-  v
-MySQL
-```
+### Development (`compose.yml`)
 
-The development configuration exposes the services needed for local development:
+Builds images from the local source and exposes the services needed for local development:
 
 - App (Nginx serving the React build, proxying `/api`): http://localhost:5173
 - API: http://localhost:5003
 - MySQL: `localhost:3307`
 
-Like production, a one-shot `migrate` container applies pending migrations before the API server starts, so `docker compose up` works on a fresh volume.
+To work on the frontend with hot reload instead, run `npm run dev` in `client/`; the Vite dev server proxies `/api` to the API on port 5003.
 
-### Production
+### Production (`compose.production.yml`)
 
 ```text
               ┌──────────────┐
@@ -189,15 +234,15 @@ Like production, a one-shot `migrate` container applies pending migrations befor
               Persistent Volume
 ```
 
+Uses prebuilt images from GitHub Container Registry, selected by `IMAGE_TAG` (a commit SHA). Only Nginx is published, on port 80; the API and MySQL are reachable only inside the Compose network.
+
 Production database migrations run through a dedicated one-shot migration container before the API server starts.
 
 This keeps schema changes separate from application startup.
 
 ## Configuration
 
-Environment-specific configuration is handled through environment variables.
-
-Example:
+Environment-specific configuration is handled through environment variables. Copy `.env.sample` to `.env`:
 
 ```env
 DB_HOST=
@@ -207,28 +252,48 @@ DB_NAME=
 DB_PORT=
 ```
 
-Sensitive configuration is excluded from version control through `.gitignore`.
+Inside Compose, `DB_HOST` and `DB_PORT` are set to the `mysql` service automatically.
 
-## CI
+Sensitive configuration is excluded from version control through `.gitignore` and from Docker images through `.dockerignore`.
 
-GitHub Actions is used to automatically validate changes.
+## CI/CD
 
-The current CI pipeline:
+GitHub Actions runs three chained workflows:
 
-1. Checks out the repository
-2. Sets up Node.js
-3. Installs dependencies using `npm ci`
-4. Starts a MySQL service
-5. Runs database migrations
-6. Runs the integration test suite
+```text
+CI  ──(success)──>  Publish Docker Images  ──(success)──>  Deploy
+```
 
-The CI workflow runs on pushes to `main` and pull requests targeting `main`.
+### CI (`ci.yml`)
+
+Runs on pushes to `main` and pull requests targeting `main`, with two jobs:
+
+**Server**
+
+1. Starts a MySQL service
+2. Installs dependencies using `npm ci`
+3. Runs database migrations
+4. Runs the test suite
+
+**Client**
+
+1. Installs dependencies using `npm ci`
+2. Lints the code with ESLint
+3. Builds the production bundle with Vite
 
 This ensures that changes are tested in a clean CI environment before being considered ready.
 
-## Production Deployment
+### Publish (`publish.yml`)
 
-The project includes a production-style Docker Compose configuration.
+After CI succeeds on `main`, builds the server and client images and pushes them to GitHub Container Registry, tagged with both `latest` and the commit SHA.
+
+### Deploy (`deploy.yml`)
+
+After publishing succeeds, authenticates to AWS with GitHub OIDC (no stored AWS keys) and uses AWS Systems Manager (SSM) to run `docker compose pull` and `up -d` with the new `IMAGE_TAG` on EC2 instances tagged `Deployment=docker-task-manager`. The workflow waits for the SSM command result and fails if the deployment fails.
+
+> The Deploy workflow is currently **disabled** in GitHub Actions because the EC2 instance has been shut down to save costs.
+
+## Production Deployment
 
 The production stack contains:
 
@@ -238,9 +303,7 @@ The production stack contains:
 - Dedicated database migration job
 - Persistent MySQL storage
 
-The production configuration has been tested locally using Docker Compose before cloud deployment.
-
-The next deployment target is AWS.
+The stack has been deployed to AWS EC2 through the automated pipeline above. The EC2 instance has since been removed to save costs.
 
 ## Roadmap
 
@@ -250,6 +313,9 @@ The next deployment target is AWS.
 - [x] MySQL integration
 - [x] Task CRUD operations
 - [x] API health check
+- [x] Input validation
+- [x] Partial task updates
+- [x] UI error handling
 
 ### Database
 - [x] Knex migration tooling
@@ -271,7 +337,16 @@ The next deployment target is AWS.
 - [x] Production frontend image
 - [x] Multi-stage frontend build
 - [x] Production database migration container
-- [ ] MySQL health check
+- [x] Development database migration container
+- [x] MySQL health check
+- [x] API health check and startup ordering
+- [x] Non-root API container
+
+### Security
+- [x] Parameterized SQL queries
+- [x] HTTP security headers
+- [x] Generic error responses
+- [x] Same-origin API (no CORS)
 
 ### Testing
 - [x] Jest test setup
@@ -279,14 +354,18 @@ The next deployment target is AWS.
 - [x] Automated API tests
 - [x] Integration tests against MySQL
 - [x] Test database isolation
+- [x] Validation unit tests
+- [x] Error handling tests
 
 ### CI/CD
 - [x] GitHub repository
 - [x] GitHub Actions CI pipeline
 - [x] Automated database migrations in CI
 - [x] Automated integration tests in CI
+- [x] Client lint and build in CI
 - [x] Publish images to GitHub Container Registry
-- [x] Continuous deployment
+- [x] Commit SHA image tags
+- [x] Continuous deployment via AWS SSM (currently disabled)
 
 ### Cloud Deployment
 - [x] Create AWS infrastructure
@@ -294,11 +373,11 @@ The next deployment target is AWS.
 - [x] Configure security groups
 - [x] Install Docker on EC2
 - [x] Deploy production Compose stack to AWS
+- [x] Add deployment automation
 - [ ] Configure production environment variables
 - [ ] Configure domain name
 - [ ] Configure HTTPS
 - [ ] Configure production backups
-- [ ] Add deployment automation
 
 ## Project Goals
 
