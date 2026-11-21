@@ -1,16 +1,24 @@
-# React + Vite
+# Client
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + Vite frontend for Docker Task Manager. See the [root README](../README.md) for the full project.
 
-Currently, two official plugins are available:
+## Scripts
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+| Command           | What it does                                                   |
+|-------------------|----------------------------------------------------------------|
+| `npm run dev`     | Vite dev server with hot reload; proxies `/api` to `localhost:5003` |
+| `npm run build`   | Production build into `dist/`                                  |
+| `npm run lint`    | ESLint                                                         |
+| `npm run preview` | Serve the production build locally                             |
 
-## React Compiler
+The API must be running for `npm run dev` (for example `docker compose up -d server` from the repo root).
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Production image
 
-## Expanding the ESLint configuration
+The `Dockerfile` builds the app with Vite, then serves `dist/` with Nginx ([nginx.conf](nginx.conf)), which also proxies `/api/` to the `server` container so the browser talks to a single origin.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Structure
+
+- `src/App.jsx`: the whole UI and its API calls
+- `src/App.css`: component styles
+- `src/index.css`: design tokens (light and dark) and base styles
