@@ -88,3 +88,22 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  production:
+    name: Production stack smoke test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lint shell scripts
+        run: shellcheck deploy/smoke-test.sh deploy/backup/*.sh
+
+      - name: Validate production Compose file
+        run: IMAGE_TAG=ci docker compose -f compose.production.yml --env-file .env.production.sample config --quiet
+
+      # Builds both images and runs the full production stack with HTTPS,
+      # then checks the API, the HTTP redirect, and a backup + restore.
+      - name: Run smoke test
+        run: deploy/smoke-test.sh
