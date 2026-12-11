@@ -15,6 +15,7 @@ The project is also being used as a practical learning project for containerizat
 - Docker
 - Docker Compose
 - Nginx
+- Caddy (HTTPS)
 - Jest
 - Supertest
 - GitHub Actions
@@ -92,6 +93,8 @@ Invalid input returns `400` with a single readable message, for example `{ "erro
 - No CORS: the browser only talks to Nginx, which serves the app and proxies `/api` from the same origin
 - The API container runs as the non-root `node` user
 - `.env` files are excluded from Git and from Docker images
+- In production, HTTPS everywhere (HTTP redirects to HTTPS, HSTS header) and the API connects to MySQL as a non-root user
+- The API refuses to start if a required setting is missing or invalid
 
 ## Database
 
@@ -114,6 +117,7 @@ The current test suite covers:
 - `404` handling for nonexistent tasks
 - Generic error responses when the database fails
 - Unit tests for the Zod validation schemas
+- Unit tests for the startup configuration check
 
 The integration tests run against a real MySQL database rather than mocked database calls.
 
@@ -128,6 +132,22 @@ docker compose exec mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREAT
 cd server
 npm run migrate:test
 npm test
+```
+
+### Production smoke test
+
+`deploy/smoke-test.sh` builds both images and starts the real production stack (`compose.production.yml`) with `DOMAIN=localhost`, so Caddy serves HTTPS with its own local certificate. It then checks:
+
+- The React app and `/api/health` over HTTPS, and the HSTS header
+- That HTTP redirects to HTTPS
+- Creating a task through the API as the non-root database user
+- A backup, then a restore that brings back a deleted task
+- That the API exits with a clear error when its settings are missing
+
+It needs Docker and free ports 80 and 443, and cleans up its containers and volumes when it finishes:
+
+```bash
+deploy/smoke-test.sh
 ```
 
 ## Docker
@@ -214,35 +234,67 @@ To work on the frontend with hot reload instead, run `npm run dev` in `client/`;
 ### Production (`compose.production.yml`)
 
 ```text
-              ┌──────────────┐
-              │    Nginx     │
-              │ React build  │
-              └──────┬───────┘
-                     |
-                     v
-              ┌──────────────┐
-              │   Express    │
-              │    API       │
-              └──────┬───────┘
-                     |
-                     v
-              ┌──────────────┐
-              │    MySQL     │
-              └──────┬───────┘
-                     |
-                     v
-              Persistent Volume
+        Internet (80 / 443)
+                |
+                v
+         ┌──────────────┐
+         │    Caddy     │  HTTPS, certificates, HTTP -> HTTPS
+         └──────┬───────┘
+                |
+                v
+         ┌──────────────┐
+         │    Nginx     │
+         │ React build  │
+         └──────┬───────┘
+                |
+                v
+         ┌──────────────┐
+         │   Express    │
+         │    API       │
+         └──────┬───────┘
+                |
+                v
+         ┌──────────────┐        ┌──────────────┐
+         │    MySQL     │ <───── │    Backup    │
+         └──────┬───────┘        └──────┬───────┘
+                |                       |
+                v                       v
+         Persistent Volume       Backups Volume
 ```
 
-Uses prebuilt images from GitHub Container Registry, selected by `IMAGE_TAG` (a commit SHA). Only Nginx is published, on port 80; the API and MySQL are reachable only inside the Compose network.
+Uses prebuilt images from GitHub Container Registry, selected by `IMAGE_TAG` (a commit SHA). Only Caddy is published, on ports 80 and 443; Nginx, the API and MySQL are reachable only inside the Compose network.
 
 Production database migrations run through a dedicated one-shot migration container before the API server starts.
 
 This keeps schema changes separate from application startup.
 
+Every long-running service restarts automatically (`restart: unless-stopped`), so the stack comes back after a crash or an instance reboot.
+
+#### HTTPS and domain
+
+Caddy serves the app on `DOMAIN`, gets a free Let's Encrypt certificate on first start and renews it automatically. HTTP requests are redirected to HTTPS, and responses carry a `Strict-Transport-Security` header. Certificates are kept in the `caddy_data` volume. The configuration is in `deploy/Caddyfile`.
+
+#### Backups
+
+The `backup` service runs `deploy/backup/backup.sh`, which dumps the database with `mysqldump` every `BACKUP_INTERVAL_SECONDS` (default: daily) into the `mysql_backups` volume as gzipped SQL files, and deletes dumps older than `BACKUP_RETENTION_DAYS` (default: 7). A failed dump is logged and retried on the next run, and never replaces a good file.
+
+Take a backup now, list backups, or restore one (the restore replaces the current data):
+
+```bash
+docker compose -f compose.production.yml exec -e BACKUP_RUN_ONCE=1 backup /scripts/backup.sh
+docker compose -f compose.production.yml exec backup ls -lh /backups
+docker compose -f compose.production.yml exec backup /scripts/restore.sh latest
+```
+
+`restore.sh` also takes a file name from the list instead of `latest`.
+
+The backups live on the same server as the database, so they protect against mistakes and bad migrations, not against losing the instance. Copying them off the server (for example to S3) is listed in the roadmap.
+
 ## Configuration
 
-Environment-specific configuration is handled through environment variables. Copy `.env.sample` to `.env`:
+Environment-specific configuration is handled through environment variables.
+
+For local development, copy `.env.sample` to `.env`:
 
 ```env
 DB_HOST=
@@ -254,7 +306,24 @@ DB_PORT=
 
 Inside Compose, `DB_HOST` and `DB_PORT` are set to the `mysql` service automatically.
 
-Sensitive configuration is excluded from version control through `.gitignore` and from Docker images through `.dockerignore`.
+For production, copy `.env.production.sample` to `.env` on the server, next to `compose.production.yml`, and fill in every value:
+
+| Variable | Purpose |
+|----------|---------|
+| `DOMAIN` | Public domain for the app; Caddy gets its HTTPS certificate |
+| `ACME_EMAIL` | Email for Let's Encrypt certificate notices |
+| `DB_NAME` | Database name |
+| `DB_USER`, `DB_PASSWORD` | Non-root MySQL account the app uses, created on first start |
+| `DB_ROOT_PASSWORD` | MySQL root password, used only for health checks and backups |
+| `BACKUP_INTERVAL_SECONDS` | How often to back up (default `86400`, daily) |
+| `BACKUP_RETENTION_DAYS` | How many days of backups to keep (default `7`) |
+| `IMAGE_TAG` | Image version; set by the Deploy workflow |
+
+Compose refuses to start if a required value is missing, and the API checks its own settings at startup and exits with a list of what's wrong.
+
+MySQL only creates `DB_USER` when its data volume is first initialised. If you reuse an old `mysql_data` volume where the app connected as `root`, create the user by hand or start from a fresh volume and restore a backup.
+
+Sensitive configuration is excluded from version control through `.gitignore` and from Docker images through `.dockerignore`. On the server, keep `.env` readable only by its owner (`chmod 600 .env`).
 
 ## CI/CD
 
@@ -266,7 +335,7 @@ CI  ──(success)──>  Publish Docker Images  ──(success)──>  Deplo
 
 ### CI (`ci.yml`)
 
-Runs on pushes to `main` and pull requests targeting `main`, with two jobs:
+Runs on pushes to `main` and pull requests targeting `main`, with three jobs:
 
 **Server**
 
@@ -281,6 +350,12 @@ Runs on pushes to `main` and pull requests targeting `main`, with two jobs:
 2. Lints the code with ESLint
 3. Builds the production bundle with Vite
 
+**Production stack**
+
+1. Lints the deployment shell scripts with ShellCheck
+2. Validates `compose.production.yml`
+3. Runs the production smoke test (HTTPS, API, redirect, backup and restore)
+
 This ensures that changes are tested in a clean CI environment before being considered ready.
 
 ### Publish (`publish.yml`)
@@ -289,7 +364,7 @@ After CI succeeds on `main`, builds the server and client images and pushes them
 
 ### Deploy (`deploy.yml`)
 
-After publishing succeeds, authenticates to AWS with GitHub OIDC (no stored AWS keys) and uses AWS Systems Manager (SSM) to run `docker compose pull` and `up -d` with the new `IMAGE_TAG` on EC2 instances tagged `Deployment=docker-task-manager`. The workflow waits for the SSM command result and fails if the deployment fails.
+After publishing succeeds, authenticates to AWS with GitHub OIDC (no stored AWS keys) and uses AWS Systems Manager (SSM) on EC2 instances tagged `Deployment=docker-task-manager` to copy `compose.production.yml` and `deploy/` from the deployed commit onto the instance, then run `docker compose pull` and `up -d` with the new `IMAGE_TAG`. The instance keeps its own `.env`. The workflow waits for the SSM command result and fails if the deployment fails.
 
 > The Deploy workflow is currently **disabled** in GitHub Actions because the EC2 instance has been shut down to save costs.
 
@@ -297,13 +372,23 @@ After publishing succeeds, authenticates to AWS with GitHub OIDC (no stored AWS 
 
 The production stack contains:
 
+- Caddy terminating HTTPS for the app's domain
 - Nginx serving the built React application
 - Express API
 - MySQL
 - Dedicated database migration job
-- Persistent MySQL storage
+- Scheduled database backups
+- Persistent MySQL, backup and certificate storage
 
 The stack has been deployed to AWS EC2 through the automated pipeline above. The EC2 instance has since been removed to save costs.
+
+### Bringing it back up on AWS
+
+1. Launch an EC2 instance with Docker and the Compose plugin, the SSM agent, an instance role that allows SSM, and the tag `Deployment=docker-task-manager`.
+2. Open ports 80 and 443 in its security group (port 80 is needed for the certificate check and the HTTPS redirect).
+3. Point the domain's DNS A record at the instance's public IP (an Elastic IP keeps it stable across restarts).
+4. Create `/home/ec2-user/docker-task-manager/.env` from `.env.production.sample`.
+5. Enable the Deploy workflow in GitHub Actions and push to `main`, or re-run the latest Deploy.
 
 ## Roadmap
 
@@ -347,6 +432,9 @@ The stack has been deployed to AWS EC2 through the automated pipeline above. The
 - [x] HTTP security headers
 - [x] Generic error responses
 - [x] Same-origin API (no CORS)
+- [x] HTTPS with automatic certificates
+- [x] Non-root database user in production
+- [x] Startup configuration check
 
 ### Testing
 - [x] Jest test setup
@@ -356,6 +444,7 @@ The stack has been deployed to AWS EC2 through the automated pipeline above. The
 - [x] Test database isolation
 - [x] Validation unit tests
 - [x] Error handling tests
+- [x] Startup configuration tests
 
 ### CI/CD
 - [x] GitHub repository
@@ -366,6 +455,7 @@ The stack has been deployed to AWS EC2 through the automated pipeline above. The
 - [x] Publish images to GitHub Container Registry
 - [x] Commit SHA image tags
 - [x] Continuous deployment via AWS SSM (currently disabled)
+- [x] Production stack smoke test in CI
 
 ### Cloud Deployment
 - [x] Create AWS infrastructure
@@ -374,10 +464,11 @@ The stack has been deployed to AWS EC2 through the automated pipeline above. The
 - [x] Install Docker on EC2
 - [x] Deploy production Compose stack to AWS
 - [x] Add deployment automation
-- [ ] Configure production environment variables
-- [ ] Configure domain name
-- [ ] Configure HTTPS
-- [ ] Configure production backups
+- [x] Configure production environment variables
+- [x] Configure domain name
+- [x] Configure HTTPS
+- [x] Configure production backups
+- [ ] Copy backups off the server (S3)
 
 ## Project Goals
 
