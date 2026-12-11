@@ -9,13 +9,16 @@ services:
     ports:
       - "3307:3306"
     healthcheck:
+      # Ping over TCP, not the socket: during first-time setup MySQL runs a
+      # temporary socket-only server, and a socket ping would report healthy
+      # before the real server accepts connections.
       test:
         [
           "CMD",
           "mysqladmin",
           "ping",
           "-h",
-          "localhost",
+          "127.0.0.1",
           "-u",
           "root",
           "-p${DB_PASSWORD}",
