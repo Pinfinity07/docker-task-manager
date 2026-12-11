@@ -23,12 +23,21 @@ jobs:
           role-to-assume: arn:aws:iam::227246780882:role/docker-task-manager-github-deploy
           aws-region: ap-south-1
 
+      # Copies compose.production.yml and deploy/ (Caddyfile, backup scripts)
+      # from this commit onto the instance, then pulls and starts the images.
+      # The instance keeps its own .env (see .env.production.sample).
       - name: Deploy to EC2 via SSM
         run: |
           COMMAND_ID=$(aws ssm send-command \
             --targets "Key=tag:Deployment,Values=docker-task-manager" \
             --document-name "AWS-RunShellScript" \
             --parameters 'commands=[
+              "set -e",
+              "rm -rf /tmp/docker-task-manager-release && mkdir -p /tmp/docker-task-manager-release",
+              "curl -fsSL https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.event.workflow_run.head_sha }} | tar -xz --strip-components=1 -C /tmp/docker-task-manager-release",
+              "cp /tmp/docker-task-manager-release/compose.production.yml /home/ec2-user/docker-task-manager/",
+              "cp -rT /tmp/docker-task-manager-release/deploy /home/ec2-user/docker-task-manager/deploy",
+              "chown -R ec2-user:ec2-user /home/ec2-user/docker-task-manager/compose.production.yml /home/ec2-user/docker-task-manager/deploy",
               "sudo -u ec2-user -H env IMAGE_TAG=${{ github.event.workflow_run.head_sha }} docker compose --env-file /home/ec2-user/docker-task-manager/.env -f /home/ec2-user/docker-task-manager/compose.production.yml pull",
               "sudo -u ec2-user -H env IMAGE_TAG=${{ github.event.workflow_run.head_sha }} docker compose --env-file /home/ec2-user/docker-task-manager/.env -f /home/ec2-user/docker-task-manager/compose.production.yml up -d"
             ]' \
