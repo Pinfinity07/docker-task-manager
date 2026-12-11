@@ -1,6 +1,7 @@
 const express = require("express");
 const helmet = require("helmet");
 const pool = require("./db");
+const loadConfig = require("./config");
 
 const {
   createTaskSchema,
@@ -136,6 +137,14 @@ app.delete("/api/tasks/:id", async (req, res) => {
 // Checking if the script is being run directly or being imported as a module.
 // If it's run directly, start the server.
 if (require.main === module) {
+  // Stop with a readable message if a required setting is missing.
+  try {
+    loadConfig();
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+
   app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
